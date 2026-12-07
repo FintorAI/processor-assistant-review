@@ -48,6 +48,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -59,15 +60,28 @@ logger = logging.getLogger(__name__)
 DEFAULT_MODEL = "claude-sonnet-4-6"
 
 # Smaller model for simple classification / yes-no decisions
-FAST_MODEL = "claude-haiku-3-20250303"
+FAST_MODEL = "claude-haiku-4-5"
 
-# Vision-capable model for image OCR/transcription. Sonnet 4 (the repo default)
-# is deprecated (EOL 2026-06-15), so vision pins a current model. Override via env.
-VISION_MODEL = os.environ.get("VISION_MODEL", "claude-sonnet-4-5-20250929")
+# Vision-capable model for image OCR/transcription. Override via env.
+VISION_MODEL = os.environ.get("VISION_MODEL", "claude-sonnet-5-5")
 
 # Token budget defaults
 DEFAULT_MAX_TOKENS = 1024
 FAST_MAX_TOKENS = 256
+
+
+# Claude 5 models reject `temperature` with a 400.
+_NO_TEMPERATURE_MODEL = re.compile(r"^claude-(sonnet|opus|haiku|fable)-5")
+
+
+def _sampling_kwargs(model: str, temperature: float) -> dict:
+    if model.startswith("claude-sonnet-5-5"):
+        # Thinks by default (thinking block first, small budgets run out);
+        # between_tools turns it off and only this model accepts it.
+        return {"thinking": {"type": "between_tools"}}
+    if _NO_TEMPERATURE_MODEL.match(model):
+        return {}
+    return {"temperature": temperature}
 
 
 @dataclass
@@ -129,12 +143,14 @@ def llm_call(
         response = client.messages.create(
             model=model,
             max_tokens=max_tokens,
-            temperature=temperature,
+            **_sampling_kwargs(model, temperature),
             system=system,
             messages=[{"role": "user", "content": full_prompt}],
         )
 
-        text = response.content[0].text
+        text = "".join(
+            block.text for block in response.content if getattr(block, "type", "") == "text"
+        )
         usage = {
             "input_tokens": response.usage.input_tokens,
             "output_tokens": response.usage.output_tokens,
@@ -222,7 +238,7 @@ def llm_vision_call(
         response = client.messages.create(
             model=use_model,
             max_tokens=max_tokens,
-            temperature=temperature,
+            **_sampling_kwargs(use_model, temperature),
             system=system,
             messages=[{"role": "user", "content": content}],
         )
@@ -416,7 +432,7 @@ def llm_structured_call(
         response = client.messages.create(
             model=model,
             max_tokens=max_tokens,
-            temperature=temperature,
+            **_sampling_kwargs(model, temperature),
             system=system,
             messages=[{"role": "user", "content": full_prompt}],
             tools=[tool_def],
